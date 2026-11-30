@@ -1496,6 +1496,14 @@ func GetActs(tokens []Token, sl *SourceLine) []Action {
 			}
 		}
 	}
+	if len(actions) == 0 && len(tokens) > 0 {
+		if tokens[0].Type == "WORD" {
+			actions = append(actions, Action{tokens[0].Value, "=", []Variable{Variable(tokens[0].Value)}, sl})
+		} else {
+			tname := TempName()
+			actions = append(actions, Action{tname, "const", []Variable{Variable(tokens[0].Value)}, sl})
+		}
+	}
 	return actions
 }
 

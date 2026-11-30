@@ -165,18 +165,43 @@ type Vars struct {
 	gcSize  uint64
 }
 
+// actual Heap size in relative units (where uint8 is 1)
 func (v *Vars) heapSize() int {
-	return len(v.Ints) +
-		len(v.Floats) +
-		len(v.Strs) +
+	return len(v.Ints)*8 +
+		len(v.Floats)*8 +
+		v.strSize() +
 		len(v.Bools) +
 		len(v.Bytes) +
-		len(v.Funcs) +
-		len(v.Ids) +
+		len(v.Funcs)*16 +
+		len(v.Ids)*16 +
 		len(v.Arrs) +
-		len(v.Spans) +
-		len(v.Lists) +
-		len(v.Pairs)
+		len(v.Spans)*17 +
+		v.listSize() +
+		v.pairSize()
+}
+
+func (v *Vars) strSize() int {
+	length := 0
+	for _, str := range v.Strs {
+		length += len(str)
+	}
+	return length
+}
+
+func (v *Vars) listSize() int {
+	length := 0
+	for _, l := range v.Lists {
+		length += len(l.Ids) * 16
+	}
+	return length
+}
+
+func (v *Vars) pairSize() int {
+	length := 0
+	for _, p := range v.Pairs {
+		length += len(p.Ids) * 16
+	}
+	return length
 }
 
 type Interpreter struct {
@@ -2351,7 +2376,7 @@ func GetParts(text string) []string {
 	return parts
 }
 
-func (in *Interpreter) Fmt(str string) string {
+func (in *Interpreter) Fmt(str string) (string, bool) {
 	// First, handle escaped braces by replacing them with placeholder tokens
 	str = strings.ReplaceAll(str, "\\{", "\x00LBRACE\x00")
 	str = strings.ReplaceAll(str, "\\}", "\x00RBRACE\x00")
@@ -2385,15 +2410,10 @@ func (in *Interpreter) Fmt(str string) string {
 			str = strings.ReplaceAll(str, match, text)
 		} else {
 			// Evaluate expressions inside braces
-			in_p := NewInterpreter(code, ".")
-			for name := range in.V.Names {
-				in_p.Save(name, in.GetAny(name))
+			err, a := in.RunForget(code)
+			if err {
+				return "", err
 			}
-			node_name := fmt.Sprintf("_node_%d", bytecode.NodeN-1)
-			in_p.Parent = in
-			in_p.Code[node_name] = in_p.Code[node_name][:len(in_p.Code[node_name])-1]
-			in_p.Run(node_name)
-			a := in_p.GetAny(in_p.Code[node_name][len(in_p.Code[node_name])-1].Target)
 			text := ""
 			switch v := a.(type) {
 			case string:
@@ -2416,7 +2436,6 @@ func (in *Interpreter) Fmt(str string) string {
 				text = PairString(&v, in)
 			}
 			str = strings.ReplaceAll(str, match, text)
-			in_p.Destroy()
 		}
 	}
 
@@ -2424,7 +2443,7 @@ func (in *Interpreter) Fmt(str string) string {
 	str = strings.ReplaceAll(str, "\x00LBRACE\x00", "{")
 	str = strings.ReplaceAll(str, "\x00RBRACE\x00", "}")
 
-	return str
+	return str, false
 }
 
 func (in *Interpreter) Stringify(v any) string {
@@ -2504,6 +2523,30 @@ func (in *Interpreter) integrateChildResult(proc *ChildProcess) {
 		ListAppend(&lst, in, a)
 	}
 	in.Save(proc.TargetList, lst)
+}
+
+func (in *Interpreter) RunForget(code string) (bool, any) {
+	atarget := "_runf_"
+	var nodes []string
+	for node_name := range in.Code {
+		nodes = append(nodes, node_name)
+	}
+	in.Compile(code, "\""+code+"\"")
+	last_node := fmt.Sprintf("_node_%d", bytecode.NodeN-1)
+	if len(in.Code[last_node]) > 1 {
+		in.Code[last_node] = in.Code[last_node][:len(in.Code[last_node])-1] // let's remove GC action
+	}
+	err := in.Run(last_node)
+	if err {
+		return err, nil
+	}
+	in.Save(atarget, in.GetAny(in.Code[last_node][len(in.Code[last_node])-1].Target))
+	for node_name := range in.Code {
+		if !bytecode.Has(nodes, node_name) {
+			delete(in.Code, node_name)
+		}
+	}
+	return false, in.GetAny(atarget)
 }
 
 // MAIN FUNCTION START
@@ -3619,9 +3662,13 @@ func (in *Interpreter) Run(node_name string) bool {
 			}
 			os.Chdir(in.NamedStr(action.First()))
 		case "$":
+			var err bool
 			text_command := strings.TrimSpace(strings.SplitN(action.Source.Source, "$", 2)[1])
 			// Apply fmt-style interpolation to the command
-			text_command = in.Fmt(text_command)
+			text_command, err = in.Fmt(text_command)
+			if err {
+				return err
+			}
 
 			// Use OS-specific shell for command execution
 			var cmd *exec.Cmd
@@ -3640,9 +3687,13 @@ func (in *Interpreter) Run(node_name string) bool {
 				return true
 			}
 		case "$$":
+			var err bool
 			text_command := strings.TrimSpace(strings.SplitN(action.Source.Source, "$", 2)[1])
 			// Apply fmt-style interpolation to the command
-			text_command = in.Fmt(text_command)
+			text_command, err = in.Fmt(text_command)
+			if err {
+				return err
+			}
 
 			// Use OS-specific shell for command execution
 			var cmd *exec.Cmd
@@ -3844,26 +3895,34 @@ func (in *Interpreter) Run(node_name string) bool {
 						if err {
 							return true
 						}
-						c := in.NamedStr(action.First())
-						var nodes []string
-						for node_name := range in.Code {
-							nodes = append(nodes, node_name)
-						}
-						in.Compile(c, "\""+c+"\"")
-						last_node := fmt.Sprintf("_node_%d", bytecode.NodeN-1)
-						if len(in.Code[last_node]) > 1 {
-							in.Code[last_node] = in.Code[last_node][:len(in.Code[last_node])-1] // let's remove GC action
-						}
-						err = in.Run(last_node)
+						var result any
+						err, result = in.RunForget(in.NamedStr(action.First()))
 						if err {
 							return err
 						}
-						in.Save(action.Target, in.GetAny(in.Code[last_node][len(in.Code[last_node])-1].Target))
-						for node_name := range in.Code {
-							if !bytecode.Has(nodes, node_name) {
-								delete(in.Code, node_name)
+						in.Save(action.Target, result)
+						/*
+							c := in.NamedStr(action.First())
+							var nodes []string
+							for node_name := range in.Code {
+								nodes = append(nodes, node_name)
 							}
-						}
+							in.Compile(c, "\""+c+"\"")
+							last_node := fmt.Sprintf("_node_%d", bytecode.NodeN-1)
+							if len(in.Code[last_node]) > 1 {
+								in.Code[last_node] = in.Code[last_node][:len(in.Code[last_node])-1] // let's remove GC action
+							}
+							err = in.Run(last_node)
+							if err {
+								return err
+							}
+							in.Save(action.Target, in.GetAny(in.Code[last_node][len(in.Code[last_node])-1].Target))
+							for node_name := range in.Code {
+								if !bytecode.Has(nodes, node_name) {
+									delete(in.Code, node_name)
+								}
+							}
+						*/
 					case "isdir":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
@@ -3929,7 +3988,10 @@ func (in *Interpreter) Run(node_name string) bool {
 						if err {
 							return true
 						}
-						str := in.Fmt(in.NamedStr(string(action.Variables[0])))
+						str, err0 := in.Fmt(in.NamedStr(string(action.Variables[0])))
+						if err0 {
+							return err0
+						}
 						in.Save(action.Target, str)
 					case "lower":
 						err := in.CheckArgN(action, 1, 1)
@@ -4656,7 +4718,7 @@ func (in *Interpreter) Run(node_name string) bool {
 							exe, _ := os.Executable()
 							in.Save(action.Target, exe)
 						case "version":
-							in.Save(action.Target, "4.4.2")
+							in.Save(action.Target, "4.4.3")
 						case "args":
 							l := bytecode.List{}
 							for _, arg := range os.Args {
@@ -4699,6 +4761,10 @@ func (in *Interpreter) Run(node_name string) bool {
 								interp = interp.Parent
 							}
 							in.Save(action.Target, vs)
+						case "cores":
+							c := runtime.NumCPU()
+							bi := big.NewInt(int64(c))
+							in.Save(action.Target, bi)
 						}
 					case "keys":
 						err := in.CheckArgN(action, 1, 1)
