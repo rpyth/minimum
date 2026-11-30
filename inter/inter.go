@@ -2382,6 +2382,13 @@ func (in *Interpreter) Fmt(str string) (string, bool) {
 	str = strings.ReplaceAll(str, "\\}", "\x00RBRACE\x00")
 
 	reg_var := regexp.MustCompile(`\{.+?\}`)
+	child := &Interpreter{V: &Vars{
+		Names: make(map[string]int),
+	}}
+	child.Id = rand.Uint64()
+	GInt.Register(child)
+	child.Copy(in)
+	defer child.Destroy()
 	for _, match := range reg_var.FindAllString(str, -1) {
 		code := match[1 : len(match)-1]
 		if variable, ok := in.V.Names[code]; ok {
@@ -2410,7 +2417,7 @@ func (in *Interpreter) Fmt(str string) (string, bool) {
 			str = strings.ReplaceAll(str, match, text)
 		} else {
 			// Evaluate expressions inside braces
-			err, a := in.RunForget(code)
+			err, a := child.RunForget(code)
 			if err {
 				return "", err
 			}
@@ -4072,6 +4079,61 @@ func (in *Interpreter) Run(node_name string) bool {
 									l_out.Ids = append(l_out.Ids, nptr)
 								}
 							}
+						}
+						in.Save(action.Target, l_out)
+						f_in.Destroy()
+					case "template":
+						err := in.CheckArgN(action, 2, 2)
+						if err {
+							return true
+						}
+						err = in.CheckDtype(action, 0, LIST)
+						if err {
+							return true
+						}
+						err = in.CheckDtype(action, 1, STR)
+						if err {
+							return true
+						}
+						l := in.NamedList(action.First())
+						l_out := bytecode.List{}
+						f_in := Interpreter{V: &Vars{
+							Names: make(map[string]int),
+						}}
+						f_in.Copy(in)
+						fnstr := in.NamedStr(action.Second())
+						// get the code ready START
+						var nodes []string
+						for node_name := range in.Code {
+							nodes = append(nodes, node_name)
+						}
+						f_in.Compile(fnstr, "\""+fnstr+"\"")
+						last_node := fmt.Sprintf("_node_%d", bytecode.NodeN-1)
+						if len(in.Code[last_node]) > 1 {
+							f_in.Code[last_node] = f_in.Code[last_node][:len(in.Code[last_node])-1] // let's remove GC action
+						}
+						// get the code ready END
+						// in.Save(atarget, in.GetAny(in.Code[last_node][len(in.Code[last_node])-1].Target))
+						////////
+						for _, ptr := range l.Ids {
+							a := in.GetAnyRef(ptr)
+							f_in.Save("x", a)
+							min_err := f_in.Run(last_node)
+							if min_err {
+								return true
+							}
+							if _, ok := f_in.V.Names["_return_"]; ok {
+								ListAppend(&l_out, in, f_in.GetAny("_return_"))
+							} else {
+								in.Nothing("Nothing")
+								nptr := &bytecode.MinPtr{uint64(in.GetSlot("Nothing").Index), in.Id}
+								l_out.Ids = append(l_out.Ids, nptr)
+							}
+							f_in.Destroy()
+							f_in = Interpreter{V: &Vars{
+								Names: make(map[string]int),
+							}}
+							f_in.Copy(in)
 						}
 						in.Save(action.Target, l_out)
 						f_in.Destroy()
@@ -5779,9 +5841,9 @@ func (in *Interpreter) CopyPairRef(vname *bytecode.MinPtr, og *Interpreter) byte
 }
 
 func (in *Interpreter) Destroy() {
-	//for key := range in.V.Names {
-	//	in.RemoveName(key)
-	//}
+	for key := range in.V.Names {
+		in.RemoveName(key)
+	}
 	GInt.Del(in)
 	in.GCE()
 	in = nil // &Interpreter{}
