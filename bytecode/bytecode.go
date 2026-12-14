@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/big"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -1294,6 +1295,12 @@ func GetActs(tokens []Token, sl *SourceLine) []Action {
 		case len(tokens) > 1 && tokens[0].Type == "WORD" && tokens[0].Value == "else" && tokens[len(tokens)-1].Type == "LINK" && tokens[len(tokens)-2].Type == "COL":
 			actions = append(actions, Action{tokens[len(tokens)-1].Value, "else", []Variable{}, sl})
 			tokens = []Token{}
+		case len(tokens) > 0 && tokens[0].Type == "WORD" && tokens[0].Value == "break":
+			actions = append(actions, Action{tokens[len(tokens)-1].Value, "break", []Variable{}, sl})
+			tokens = []Token{}
+		case len(tokens) > 0 && tokens[0].Type == "WORD" && tokens[0].Value == "continue":
+			actions = append(actions, Action{tokens[len(tokens)-1].Value, "continue", []Variable{}, sl})
+			tokens = []Token{}
 		case len(tokens) > 0 && tokens[0].Type == "WORD" && tokens[0].Value == "return":
 			args := CommaArgs(tokens[1:])
 			vs := []Variable{}
@@ -1933,4 +1940,23 @@ type Span struct {
 
 type Pair struct {
 	Ids map[string]*MinPtr
+}
+
+// Return value for the interpreter
+type Ret struct {
+	Error    bool
+	Break    bool
+	Continue bool
+}
+
+func FullScriptName(arg string) string {
+	var err error
+	arg, err = filepath.Abs(arg)
+	if err != nil {
+		return ""
+	}
+	if _, err = os.Stat(arg); err == nil {
+		return arg
+	}
+	return ""
 }

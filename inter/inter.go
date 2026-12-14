@@ -2376,7 +2376,7 @@ func GetParts(text string) []string {
 	return parts
 }
 
-func (in *Interpreter) Fmt(str string) (string, bool) {
+func (in *Interpreter) Fmt(str string) (string, bytecode.Ret) {
 	// First, handle escaped braces by replacing them with placeholder tokens
 	str = strings.ReplaceAll(str, "\\{", "\x00LBRACE\x00")
 	str = strings.ReplaceAll(str, "\\}", "\x00RBRACE\x00")
@@ -2417,9 +2417,9 @@ func (in *Interpreter) Fmt(str string) (string, bool) {
 			str = strings.ReplaceAll(str, match, text)
 		} else {
 			// Evaluate expressions inside braces
-			err, a := child.RunForget(code)
-			if err {
-				return "", err
+			ret, a := child.RunForget(code)
+			if ret.Error {
+				return "", ret
 			}
 			text := ""
 			switch v := a.(type) {
@@ -2450,7 +2450,7 @@ func (in *Interpreter) Fmt(str string) (string, bool) {
 	str = strings.ReplaceAll(str, "\x00LBRACE\x00", "{")
 	str = strings.ReplaceAll(str, "\x00RBRACE\x00", "}")
 
-	return str, false
+	return str, bytecode.Ret{}
 }
 
 func (in *Interpreter) Stringify(v any) string {
@@ -2490,7 +2490,7 @@ func (in *Interpreter) RunSort(ftype string, sl *bytecode.SourceLine) bool {
 	in.Code[node_name] = []bytecode.Action{{Target: target, Type: ftype, Variables: arguments, Source: sl}}
 	boolean := in.Run(node_name)
 	delete(in.Code, node_name)
-	return boolean
+	return boolean.Error
 }
 
 func (in *Interpreter) checkChildProcesses() {
@@ -2532,7 +2532,7 @@ func (in *Interpreter) integrateChildResult(proc *ChildProcess) {
 	in.Save(proc.TargetList, lst)
 }
 
-func (in *Interpreter) RunForget(code string) (bool, any) {
+func (in *Interpreter) RunForget(code string) (bytecode.Ret, any) {
 	atarget := "_runf_"
 	var nodes []string
 	for node_name := range in.Code {
@@ -2543,9 +2543,9 @@ func (in *Interpreter) RunForget(code string) (bool, any) {
 	if len(in.Code[last_node]) > 1 {
 		in.Code[last_node] = in.Code[last_node][:len(in.Code[last_node])-1] // let's remove GC action
 	}
-	err := in.Run(last_node)
-	if err {
-		return err, nil
+	ret := in.Run(last_node)
+	if ret.Error {
+		return ret, nil
 	}
 	in.Save(atarget, in.GetAny(in.Code[last_node][len(in.Code[last_node])-1].Target))
 	for node_name := range in.Code {
@@ -2553,11 +2553,11 @@ func (in *Interpreter) RunForget(code string) (bool, any) {
 			delete(in.Code, node_name)
 		}
 	}
-	return false, in.GetAny(atarget)
+	return bytecode.Ret{}, in.GetAny(atarget)
 }
 
 // MAIN FUNCTION START
-func (in *Interpreter) Run(node_name string) bool {
+func (in *Interpreter) Run(node_name string) bytecode.Ret {
 	actions, ok := in.Code[node_name]
 	if !ok && strings.HasPrefix(node_name, "action") {
 		a := bytecode.Action{}
@@ -2572,7 +2572,7 @@ func (in *Interpreter) Run(node_name string) bool {
 			if _, ok := in.V.Names[string(vv)]; !ok && !bytecode.Has(protected_actions, action.Type) {
 				if in.Parent == nil {
 					in.Error(action, "Undeclared variable: "+string(vv), "undeclared")
-					return true
+					return bytecode.Ret{Error: true}
 				}
 				interp := in.Parent
 				_, ok = interp.V.Names[string(vv)]
@@ -2582,7 +2582,7 @@ func (in *Interpreter) Run(node_name string) bool {
 				}
 				if !ok {
 					in.Error(action, "Undeclared variable: "+string(vv), "undeclared")
-					return true
+					return bytecode.Ret{Error: true}
 				}
 			}
 		}
@@ -2624,7 +2624,7 @@ func (in *Interpreter) Run(node_name string) bool {
 			case STR:
 				err := in.CheckDtype(action, 1, STR)
 				if err {
-					return true
+					return bytecode.Ret{Error: true}
 				}
 				in.Save(actions[focus].Target, in.NamedStr(o)+in.NamedStr(t))
 			case LIST:
@@ -2642,7 +2642,7 @@ func (in *Interpreter) Run(node_name string) bool {
 				// Check that both spans have the same data type
 				if s0.Dtype != s1.Dtype {
 					in.Error(action, fmt.Sprintf("cannot concatenate spans of different types: %s and %s", bytecode.TypeStr(s0.Dtype), bytecode.TypeStr(s1.Dtype)), "arg_type")
-					return true
+					return bytecode.Ret{Error: true}
 				}
 
 				// Create new span with combined length
@@ -2689,26 +2689,26 @@ func (in *Interpreter) Run(node_name string) bool {
 			case BYTE:
 				in.Save(actions[focus].Target, in.NamedByte(o)+in.NamedByte(t))
 			case PAIR:
-				err := in.Method(action, "add")
-				if err {
-					return err
+				ret := in.Method(action, "add")
+				if ret.Error {
+					return bytecode.Ret{Error: true}
 				}
 			}
 		case ".":
 			if t := in.Type(action.First()); t != NOTH {
 				if t != PAIR {
 					in.Error(action, "object opeartor cannot be applied to "+bytecode.TypeStr(t)+" (variable\""+action.First()+"\")", "type")
-					return true
+					return bytecode.Ret{Error: true}
 				}
 			} else {
 				in.Error(action, "Undeclared variable: "+action.First(), "undeclared")
-				return true
+				return bytecode.Ret{Error: true}
 			}
 			p := in.NamedPair(string(action.Variables[0]))
 			ind := PairKey(in, string(action.Variables[1]))
 			if _, ok := p.Ids[ind]; !ok {
 				in.Error(action, fmt.Sprintf("invalid pairing key: %s", strings.SplitN(ind, ":", 2)[1]), "index")
-				return true
+				return bytecode.Ret{Error: true}
 			}
 			if action.Type == "." {
 				in.Save(action.Target, in.GetAnyRef(p.Ids[ind]))
@@ -2718,15 +2718,15 @@ func (in *Interpreter) Run(node_name string) bool {
 		case "'", "''":
 			err := in.CheckArgN(action, 2, 2)
 			if err {
-				return err
+				return bytecode.Ret{Error: true}
 			}
 			err = in.CheckDtype(action, 0, STR, LIST, PAIR, SPAN)
 			if err {
-				return err
+				return bytecode.Ret{Error: true}
 			}
 			err = in.CheckDtype(action, 1, INT, LIST, STR, BOOL)
 			if err {
-				return err
+				return bytecode.Ret{Error: true}
 			}
 			switch in.Type(action.First()) {
 			case STR:
@@ -2759,7 +2759,7 @@ func (in *Interpreter) Run(node_name string) bool {
 				ind := PairKey(in, in.GetAny(string(action.Variables[1])))
 				if _, ok := p.Ids[ind]; !ok {
 					in.Error(action, fmt.Sprintf("invalid pairing key: %s", strings.SplitN(ind, ":", 2)[1]), "index")
-					return true
+					return bytecode.Ret{Error: true}
 				}
 				if action.Type == "'" {
 					in.Save(action.Target, in.GetAnyRef(p.Ids[ind]))
@@ -2770,7 +2770,7 @@ func (in *Interpreter) Run(node_name string) bool {
 				item, go_err := in.IndexList(in.NamedList(action.First()), in.GetAny(action.Second()))
 				if go_err != nil {
 					in.Error(action, go_err.Error(), "index")
-					return true
+					return bytecode.Ret{Error: true}
 				}
 				in.Save(action.Target, item)
 				// TODO: add errors and slice support
@@ -2790,7 +2790,7 @@ func (in *Interpreter) Run(node_name string) bool {
 				sp := in.NamedSpan(action.First())
 				err = in.CheckDtype(action, 1, INT)
 				if err {
-					return err
+					return bytecode.Ret{Error: true}
 				}
 				ind := in.NamedInt(action.Second())
 				ind64 := ind.Int64()
@@ -2818,7 +2818,7 @@ func (in *Interpreter) Run(node_name string) bool {
 					in.Save(action.Target, in.V.Ids[sp.Start+uint64(ind64)])
 				default:
 					in.Error(action, "unsupported Span type", "index")
-					return true
+					return bytecode.Ret{Error: true}
 				}
 			}
 		case "deep":
@@ -2826,11 +2826,11 @@ func (in *Interpreter) Run(node_name string) bool {
 		case "sub":
 			merr := in.CheckArgN(action, 3, -1)
 			if merr {
-				return merr
+				return bytecode.Ret{Error: true}
 			}
 			merr = in.CheckDtype(action, 0, LIST, PAIR)
 			if merr {
-				return merr
+				return bytecode.Ret{Error: true}
 			}
 			owner := in.nameOwner(action.First())
 			item := in.GetAny(action.Second())
@@ -2854,7 +2854,7 @@ func (in *Interpreter) Run(node_name string) bool {
 				err := owner.DeepAssign(&l, item, inds)
 				if err != nil {
 					in.Error(action, err.Error(), "index")
-					return true
+					return bytecode.Ret{Error: true}
 				}
 				owner.Save(action.Target, l)
 			} else {
@@ -2866,7 +2866,7 @@ func (in *Interpreter) Run(node_name string) bool {
 				err := owner.DeepAssign(&l, item, inds)
 				if err != nil {
 					in.Error(action, err.Error(), "index")
-					return true
+					return bytecode.Ret{Error: true}
 				}
 				owner.Save(action.Target, l)
 			}
@@ -2889,9 +2889,9 @@ func (in *Interpreter) Run(node_name string) bool {
 			case BYTE:
 				in.Save(actions[focus].Target, in.NamedByte(o)-in.NamedByte(t))
 			case PAIR:
-				err := in.Method(action, "sub")
-				if err {
-					return err
+				ret := in.Method(action, "sub")
+				if ret.Error {
+					return bytecode.Ret{Error: true}
 				}
 			}
 		case "*":
@@ -2922,9 +2922,9 @@ func (in *Interpreter) Run(node_name string) bool {
 				// TODO: make it work according to the spec
 				in.Save(actions[focus].Target, in.NamedByte(o)/in.NamedByte(t))
 			case PAIR:
-				err := in.Method(action, "div")
-				if err {
-					return err
+				ret := in.Method(action, "div")
+				if ret.Error {
+					return bytecode.Ret{Error: true}
 				}
 			}
 		case "//":
@@ -2947,9 +2947,9 @@ func (in *Interpreter) Run(node_name string) bool {
 				// TODO: make it work according to the spec
 				in.Save(actions[focus].Target, in.NamedByte(o)/in.NamedByte(t))
 			case PAIR:
-				err := in.Method(action, "ddiv")
-				if err {
-					return err
+				ret := in.Method(action, "ddiv")
+				if ret.Error {
+					return bytecode.Ret{Error: true}
 				}
 			}
 		case "%":
@@ -2965,9 +2965,9 @@ func (in *Interpreter) Run(node_name string) bool {
 			case BYTE:
 				in.Save(actions[focus].Target, in.NamedByte(o)-in.NamedByte(t))
 			case PAIR:
-				err := in.Method(action, "mod")
-				if err {
-					return err
+				ret := in.Method(action, "mod")
+				if ret.Error {
+					return bytecode.Ret{Error: true}
 				}
 			}
 		case "^":
@@ -2992,9 +2992,9 @@ func (in *Interpreter) Run(node_name string) bool {
 				}
 				in.Save(action.Target, result)
 			case PAIR:
-				err := in.Method(action, "pow")
-				if err {
-					return err
+				ret := in.Method(action, "pow")
+				if ret.Error {
+					return bytecode.Ret{Error: true}
 				}
 			}
 		case "func":
@@ -3012,6 +3012,10 @@ func (in *Interpreter) Run(node_name string) bool {
 				in.Save("_return_", l)
 			}
 			in.halt = true
+		case "break":
+			return bytecode.Ret{Break: true}
+		case "continue":
+			return bytecode.Ret{Continue: true}
 		case "pool":
 			input_lefts := []string{}
 			input_rights := []string{}
@@ -3035,11 +3039,11 @@ func (in *Interpreter) Run(node_name string) bool {
 				if !changed {
 					if _, ok := in.V.Names[left]; !ok {
 						in.Error(action, "undeclared variable in pool statement: "+left, "undeclared")
-						return true
+						return bytecode.Ret{Error: true}
 					}
 					if in.V.Slots[in.V.Names[left]].Type != LIST {
 						in.Error(action, "non-list input in pool statement: "+left, "arg_type")
-						return true
+						return bytecode.Ret{Error: true}
 					}
 					input_lefts = append(input_lefts, left)
 					input_rights = append(input_rights, right)
@@ -3092,7 +3096,8 @@ func (in *Interpreter) Run(node_name string) bool {
 						for j, left := range *input_lefts {
 							win.Save((*input_rights)[j], win.GetAnyRef(win.NamedList(left).Ids[i]))
 						}
-						err = win.Run(target)
+						ret := win.Run(target)
+						err = ret.Error
 						for jj, name := range *output_rights {
 							// ListAppend(&reply[jj], win, win.GetAny(name))
 							l := win.NamedList((*output_lefts)[jj])
@@ -3122,6 +3127,14 @@ func (in *Interpreter) Run(node_name string) bool {
 				for w := range interpreters {
 					for _, id := range interpreters[w].NamedList(oleft).Ids {
 						v := interpreters[w].GetAnyRef(id)
+						switch v.(type) {
+						case bytecode.List:
+							v = in.CopyListRef(id, interpreters[w])
+						case bytecode.Pair:
+							v = in.CopyPairRef(id, interpreters[w])
+						case bytecode.Span:
+							// TODO: add CopySpanRef here and to the file too
+						}
 						ListAppend(&total, in, v)
 					}
 				}
@@ -3304,7 +3317,7 @@ func (in *Interpreter) Run(node_name string) bool {
 				interp = interp.Parent
 				if interp == nil {
 					in.Error(action, "undeclared variable name", "undeclared")
-					return true
+					return bytecode.Ret{Error: true}
 				}
 				_, ok = interp.V.Names[action.Target]
 			}
@@ -3319,7 +3332,7 @@ func (in *Interpreter) Run(node_name string) bool {
 			// Mark variable as global - it will reference the root interpreter's slot
 			err := in.CheckArgN(action, 1, 1)
 			if err {
-				return err
+				return bytecode.Ret{Error: true}
 			}
 			varname := string(action.Variables[0])
 
@@ -3345,17 +3358,17 @@ func (in *Interpreter) Run(node_name string) bool {
 		case "repeat":
 			err := in.CheckArgN(action, 1, 1)
 			if err {
-				return err
+				return bytecode.Ret{Error: true}
 			}
 			err = in.CheckDtype(action, 0, INT)
 			if err {
-				return err
+				return bytecode.Ret{Error: true}
 			}
 			i := in.GetAny(string(action.Variables[0])).(*big.Int).Int64()
 			for range i {
 				result := in.Run(actions[focus].Target)
-				if result {
-					return true
+				if result.Error {
+					return bytecode.Ret{Error: true}
 				}
 			}
 		case "==":
@@ -3391,33 +3404,36 @@ func (in *Interpreter) Run(node_name string) bool {
 		case "and":
 			err := in.CheckDtype(action, 0, BOOL)
 			if err {
-				return true
+				return bytecode.Ret{Error: true}
 			}
 			err = in.CheckDtype(action, 1, BOOL)
 			if err {
-				return true
+				return bytecode.Ret{Error: true}
 			}
 			in.Save(action.Target, in.NamedBool(string(action.Variables[0])) && in.NamedBool(string(action.Variables[1])))
 		case "or":
 			err := in.CheckDtype(action, 0, BOOL)
 			if err {
-				return true
+				return bytecode.Ret{Error: true}
 			}
 			err = in.CheckDtype(action, 1, BOOL)
 			if err {
-				return true
+				return bytecode.Ret{Error: true}
 			}
 			in.Save(action.Target, in.NamedBool(string(action.Variables[0])) || in.NamedBool(string(action.Variables[1])))
 		case "if":
 			err := in.CheckDtype(actions[focus], 0, BOOL)
 			if err {
-				return true
+				return bytecode.Ret{Error: true}
 			}
 			b := in.NamedBool(string(actions[focus].Variables[0]))
 			if b {
 				result := in.Run(actions[focus].Target)
-				if result {
-					return true
+				if result.Error {
+					return bytecode.Ret{Error: true}
+				}
+				if result.Break || result.Continue {
+					return result
 				}
 				if focus+2 < len(actions) && actions[focus+2].Type == "else" {
 					focus += 2
@@ -3425,20 +3441,33 @@ func (in *Interpreter) Run(node_name string) bool {
 			} else if focus+2 < len(actions) && actions[focus+2].Type == "else" {
 				focus += 2
 				result := in.Run(actions[focus].Target)
-				if result {
-					return true
+				if result.Error {
+					return bytecode.Ret{Error: true}
+				}
+				if result.Break || result.Continue {
+					return result
 				}
 			}
 		case "while":
 			err := in.CheckDtype(actions[focus], 0, BOOL)
 			if err {
-				return true
+				return bytecode.Ret{Error: true}
 			}
 			b := in.NamedBool(string(actions[focus].Variables[0]))
 			if b {
 				result := in.Run(actions[focus].Target)
-				if result {
-					return true
+				if result.Error {
+					return bytecode.Ret{Error: true}
+				}
+				// TODO: make sure breaks work EVERYWHERE
+				// in for loops as well as from beneath else blocks
+				if result.Break {
+					focus += 2
+					if len(actions) <= focus {
+						break
+					}
+					action = actions[focus]
+					continue
 				}
 				if focus+2 < len(actions) && actions[focus+2].Type == "else" {
 					focus += 2
@@ -3450,8 +3479,8 @@ func (in *Interpreter) Run(node_name string) bool {
 			} else if focus+2 < len(actions) && actions[focus+2].Type == "else" {
 				focus += 2
 				result := in.Run(actions[focus].Target)
-				if result {
-					return true
+				if result.Error {
+					return bytecode.Ret{Error: true}
 				}
 			}
 		case "while_start":
@@ -3461,9 +3490,9 @@ func (in *Interpreter) Run(node_name string) bool {
 			} else {
 				in.Save("_case"+action.Target, true)
 			}
-			err := in.Run(action.Target)
-			if err {
-				return true
+			ret := in.Run(action.Target)
+			if ret.Error {
+				return bytecode.Ret{Error: true}
 			}
 			in.RemoveName("_case" + action.Target)
 		case "case":
@@ -3601,8 +3630,12 @@ func (in *Interpreter) Run(node_name string) bool {
 				}
 
 				// Here is where the execution actually happens
-				if err := in.Run(action.Target); err {
-					return true
+				if ret := in.Run(action.Target); ret.Error {
+					return bytecode.Ret{Error: true}
+				} else if ret.Break {
+					break
+				} else if ret.Continue {
+					continue
 				}
 			}
 
@@ -3621,10 +3654,11 @@ func (in *Interpreter) Run(node_name string) bool {
 		case "error":
 			e := in.CheckArgN(action, 0, 2)
 			if e {
-				return e
+				return bytecode.Ret{Error: true}
 			}
 			in.IgnoreErr = true
-			err := in.Run(action.Target)
+			ret := in.Run(action.Target)
+			err := ret.Error
 			switch len(action.Variables) {
 			case 1:
 				in.Save(string(action.Variables[0]), err)
@@ -3643,38 +3677,43 @@ func (in *Interpreter) Run(node_name string) bool {
 				in.Save(string(action.Variables[1]), p)
 			}
 			in.IgnoreErr = false
+			if ret.Continue {
+				return ret
+			} else if ret.Break {
+				return ret
+			}
 		case "except":
 			e := in.CheckArgN(action, 2, 2)
 			if e {
-				return e
+				return bytecode.Ret{Error: true}
 			}
 			e = in.CheckDtype(action, 0, STR)
 			if e {
-				return e
+				return bytecode.Ret{Error: true}
 			}
 			e = in.CheckDtype(action, 1, STR)
 			if e {
-				return e
+				return bytecode.Ret{Error: true}
 			}
 			in.Error(action, in.NamedStr(action.First()), in.NamedStr(action.Second()))
-			return true
+			return bytecode.Ret{Error: true}
 		case "chdir":
 			e := in.CheckArgN(action, 1, 1)
 			if e {
-				return e
+				return bytecode.Ret{Error: true}
 			}
 			e = in.CheckDtype(action, 0, STR)
 			if e {
-				return e
+				return bytecode.Ret{Error: true}
 			}
 			os.Chdir(in.NamedStr(action.First()))
 		case "$":
-			var err bool
+			var ret bytecode.Ret
 			text_command := strings.TrimSpace(strings.SplitN(action.Source.Source, "$", 2)[1])
 			// Apply fmt-style interpolation to the command
-			text_command, err = in.Fmt(text_command)
-			if err {
-				return err
+			text_command, ret = in.Fmt(text_command)
+			if ret.Error {
+				return bytecode.Ret{Error: true}
 			}
 
 			// Use OS-specific shell for command execution
@@ -3691,15 +3730,15 @@ func (in *Interpreter) Run(node_name string) bool {
 			go_err := cmd.Run()
 			if go_err != nil {
 				in.Error(action, fmt.Sprintf("Error executing command: %v", go_err), "sys")
-				return true
+				return bytecode.Ret{Error: true}
 			}
 		case "$$":
-			var err bool
+			var ret bytecode.Ret
 			text_command := strings.TrimSpace(strings.SplitN(action.Source.Source, "$", 2)[1])
 			// Apply fmt-style interpolation to the command
-			text_command, err = in.Fmt(text_command)
-			if err {
-				return err
+			text_command, ret = in.Fmt(text_command)
+			if ret.Error {
+				return bytecode.Ret{Error: true}
 			}
 
 			// Use OS-specific shell for command execution
@@ -3713,7 +3752,7 @@ func (in *Interpreter) Run(node_name string) bool {
 			out, go_err := cmd.CombinedOutput()
 			if go_err != nil {
 				in.Error(action, fmt.Sprintf("Error executing command: %v", go_err), "sys")
-				return true
+				return bytecode.Ret{Error: true}
 			} else {
 				in.Save(action.Target, string(out))
 			}
@@ -3758,10 +3797,10 @@ func (in *Interpreter) Run(node_name string) bool {
 						f_in.Save(fn_arg_str, in.GetAny(string(action.Variables[n])))
 					}
 				}
-				err := f_in.Run(fn.Node)
+				ret := f_in.Run(fn.Node)
 				in.ErrSource = f_in.ErrSource
-				if err {
-					return err
+				if ret.Error {
+					return bytecode.Ret{Error: true}
 				}
 				_, ok := f_in.V.Names["_return_"]
 				if !ok || f_in.V.Names["_return_"] >= len(f_in.V.Slots) {
@@ -3793,9 +3832,9 @@ func (in *Interpreter) Run(node_name string) bool {
 								pair := in.NamedPair(string(v))
 								_, ok := pair.Ids[PairKey(in, "view")]
 								if ok { // if has view field
-									err := in.Method(action, "view")
-									if err {
-										return err
+									ret := in.Method(action, "view")
+									if ret.Error {
+										return bytecode.Ret{Error: true}
 									}
 									str := in.GetAny(action.Target)
 									fmt.Print(in.Stringify(str))
@@ -3820,25 +3859,25 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "replace":
 						err := in.CheckArgN(action, 3, 4)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 1, STR)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 2, STR)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						limit := -1
 						if len(action.Variables) > 3 {
 							err = in.CheckDtype(action, 3, INT)
 							if err {
-								return err
+								return bytecode.Ret{Error: true}
 							}
 							limit = int(in.NamedInt(string(action.Variables[3])).Int64())
 						}
@@ -3846,66 +3885,87 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "source":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
-						b, ferr := os.ReadFile(in.NamedStr(string(action.Variables[0])))
+						fname := bytecode.FullScriptName(in.NamedStr(action.First()))
+						b, ferr := os.ReadFile(fname)
 						if ferr != nil {
 							in.Error(action, ferr.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
-						in.Compile(string(b), in.NamedStr(string(action.Variables[0])))
+						f_in := &Interpreter{V: &Vars{
+							Names: make(map[string]int),
+						}}
+						f_in.Copy(in)
+						f_in.File = &fname
+						f_in.Compile(string(b), fname)
 						last_node := fmt.Sprintf("_node_%d", bytecode.NodeN-1)
-						err = in.Run(last_node)
-						if err {
-							return err
+						ret := f_in.Run(last_node)
+						if ret.Error {
+							return bytecode.Ret{Error: true}
 						}
+						for vname := range f_in.V.Names {
+							switch f_in.Type(vname) {
+							case LIST:
+								in.Save(vname, in.CopyList(vname, f_in))
+							case PAIR:
+								in.Save(vname, in.CopyPair(vname, f_in))
+							case SPAN:
+								in.Save(vname, in.CopySpan(vname, f_in))
+							default:
+								in.Save(vname, f_in.GetAny(vname))
+							}
+							f_in.RemoveName(vname)
+						}
+						f_in.Destroy()
 					case "library":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						go_err := in.LaunchExe(in.NamedStr(action.First()), "")
 						if go_err != nil {
 							in.Error(action, go_err.Error(), "rpc")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 					case "run":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						c := in.NamedStr(action.First())
 						in.Compile(c, "\""+c+"\"")
 						last_node := fmt.Sprintf("_node_%d", bytecode.NodeN-1)
-						err = in.Run(last_node)
-						if err {
-							return err
+						ret := in.Run(last_node)
+						if ret.Error {
+							return bytecode.Ret{Error: true}
 						}
 					case "runf": // run & forget
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						var result any
-						err, result = in.RunForget(in.NamedStr(action.First()))
-						if err {
-							return err
+						var ret bytecode.Ret
+						ret, result = in.RunForget(in.NamedStr(action.First()))
+						if ret.Error {
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, result)
 						/*
@@ -3933,26 +3993,26 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "isdir":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						is_dir, go_err := isDirectory(in.NamedStr(action.First()))
 						if go_err != nil {
 							in.Error(action, go_err.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, is_dir)
 					case "abs":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR, INT, FLOAT)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						if in.Type(action.First()) == STR {
 							path := in.NamedStr(action.First())
@@ -3962,7 +4022,7 @@ func (in *Interpreter) Run(node_name string) bool {
 								path_abs, go_err := filepath.Abs(path)
 								if go_err != nil {
 									in.Error(action, go_err.Error(), "sys")
-									return true
+									return bytecode.Ret{Error: true}
 								}
 								in.Save(action.Target, path_abs)
 							}
@@ -3979,59 +4039,59 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "ternary":
 						err := in.CheckArgN(action, 3, 3)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, BOOL)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, ternary(in.NamedBool(string(action.Variables[0])), in.GetAny(string(action.Variables[1])), in.GetAny(string(action.Variables[2]))))
 					case "fmt":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						str, err0 := in.Fmt(in.NamedStr(string(action.Variables[0])))
-						if err0 {
-							return err0
+						if err0.Error {
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, str)
 					case "lower":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, strings.ToLower(in.NamedStr(action.First())))
 					case "upper":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, strings.ToUpper(in.NamedStr(action.First())))
 					case "map":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, LIST)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 1, FUNC)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						l := in.NamedList(action.First())
 						l_out := bytecode.List{}
@@ -4044,9 +4104,9 @@ func (in *Interpreter) Run(node_name string) bool {
 							a := in.GetAnyRef(ptr)
 							if fn.Node != "" {
 								f_in.Save(string(fn.Vars[0]), a)
-								min_err := f_in.Run(fn.Node)
-								if min_err {
-									return true
+								ret := f_in.Run(fn.Node)
+								if ret.Error {
+									return bytecode.Ret{Error: true}
 								}
 								if _, ok := f_in.V.Names["_return_"]; ok {
 									ListAppend(&l_out, in, f_in.GetAny("_return_"))
@@ -4067,9 +4127,9 @@ func (in *Interpreter) Run(node_name string) bool {
 								act2.Target = "_return_"
 								act2.Variables = []bytecode.Variable{("_item_")}
 								act2.Type = fn.Name
-								min_err := f_in.Run(act2.String())
-								if min_err {
-									return true
+								ret := f_in.Run(act2.String())
+								if ret.Error {
+									return bytecode.Ret{Error: true}
 								}
 								if _, ok := f_in.V.Names["_return_"]; ok {
 									ListAppend(&l_out, in, f_in.GetAny("_return_"))
@@ -4085,15 +4145,15 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "template":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, LIST)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 1, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						l := in.NamedList(action.First())
 						l_out := bytecode.List{}
@@ -4118,9 +4178,9 @@ func (in *Interpreter) Run(node_name string) bool {
 						for _, ptr := range l.Ids {
 							a := in.GetAnyRef(ptr)
 							f_in.Save("x", a)
-							min_err := f_in.Run(last_node)
-							if min_err {
-								return true
+							ret := f_in.Run(last_node)
+							if ret.Error {
+								return bytecode.Ret{Error: true}
 							}
 							if _, ok := f_in.V.Names["_return_"]; ok {
 								ListAppend(&l_out, in, f_in.GetAny("_return_"))
@@ -4140,73 +4200,73 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "env":
 						err := in.CheckArgN(action, 1, 2)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						if len(action.Variables) == 2 {
 							err = in.CheckDtype(action, 0, STR)
 							if err {
-								return err
+								return bytecode.Ret{Error: true}
 							}
 							err = in.CheckDtype(action, 1, STR)
 							if err {
-								return err
+								return bytecode.Ret{Error: true}
 							}
 							os.Setenv(in.NamedStr(string(action.Variables[0])), in.NamedStr(string(action.Variables[1])))
 						} else {
 							err = in.CheckDtype(action, 0, STR)
 							if err {
-								return err
+								return bytecode.Ret{Error: true}
 							}
 							in.Save(action.Target, os.Getenv(in.NamedStr(string(action.Variables[0]))))
 						}
 					case "html_set_inner":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 1, STR)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						go_err := input.SetInnerHtml(in.NamedStr(action.First()), in.NamedStr(action.Second()))
 						if go_err != nil {
 							in.Error(action, go_err.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 					case "serialize":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						obj, serr := in.SerializeName(action.First())
 						if serr != nil {
 							in.Error(action, serr.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, obj)
 					case "deserialize":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, SPAN)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						obj, serr := in.Deserialize(in.NamedSpan(action.First()))
 						if serr != nil {
 							in.Error(action, serr.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, obj)
 					case "convert":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						target_type := in.Type(action.Second())
 						if target_type == in.Type(action.First()) {
@@ -4301,7 +4361,7 @@ func (in *Interpreter) Run(node_name string) bool {
 									}
 									if go_err != nil {
 										in.Error(action, go_err.Error(), "sys")
-										return true
+										return bytecode.Ret{Error: true}
 									}
 									s := in.NewSpan(len(data), BYTE)
 									for n := 0; n < len(data); n++ {
@@ -4315,7 +4375,7 @@ func (in *Interpreter) Run(node_name string) bool {
 						err := in.CheckArgN(action, 1, 1) && in.CheckDtype(action, 0, ID)
 						if err {
 							in.Error(action, "error retrieving data from provided id", "id")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						id := in.NamedId(action.First()) //in.GetAny(string(action.Variables[0])).(*bytecode.MinPtr)
 						interp := in
@@ -4326,11 +4386,11 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "read":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						b, berr := os.ReadFile(in.NamedStr(action.First()))
 						if berr != nil {
@@ -4347,19 +4407,19 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "write":
 						if IsSafe {
 							in.Error(action, "cannot write to files when in safe mode!", "permission")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 1, SPAN, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						if in.Type(action.Second()) == SPAN {
 							s := in.NamedSpan(string(action.Variables[1]))
@@ -4367,7 +4427,7 @@ func (in *Interpreter) Run(node_name string) bool {
 								oserr := os.WriteFile(in.NamedStr(string(action.Variables[0])), in.V.Bytes[s.Start:s.Start+s.Length], 0777)
 								if oserr != nil {
 									in.Error(action, oserr.Error(), "sys")
-									return true
+									return bytecode.Ret{Error: true}
 								}
 							}
 						} else {
@@ -4375,45 +4435,45 @@ func (in *Interpreter) Run(node_name string) bool {
 							oserr := os.WriteFile(in.NamedStr(action.First()), []byte(str), 0777)
 							if oserr != nil {
 								in.Error(action, oserr.Error(), "sys")
-								return true
+								return bytecode.Ret{Error: true}
 							}
 						}
 					case "mkdir":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						go_err := os.MkdirAll(in.NamedStr(action.First()), 0777)
 						if go_err != nil {
 							in.Error(action, go_err.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 					case "remove":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						go_err := os.Remove(in.NamedStr(action.First()))
 						if go_err != nil {
 							in.Error(action, go_err.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 					case "len":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR, LIST, SPAN)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						switch in.V.Slots[in.V.Names[string(action.Variables[0])]].Type {
 						case STR:
@@ -4427,11 +4487,11 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "sleep":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, INT, FLOAT, BYTE)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						switch in.Type(action.First()) {
 						case INT:
@@ -4445,7 +4505,7 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "range":
 						err := in.CheckArgN(action, 1, 3)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						i := in.NamedInt(string(action.Variables[0]))
 						s := bytecode.Span{} //in.NewSpan(int(i.Int64()), INT)
@@ -4476,38 +4536,38 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "span":
 						err := in.CheckDtype(action, 0, LIST)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						l := in.NamedList(action.First())
 						if len(l.Ids) == 0 {
 							in.Error(action, "cannot create a span with length 0", "index")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						s := in.NewSpan(len(l.Ids), in.TypeRef(l.Ids[0]))
 						for n, item := range l.Ids {
 							go_err := in.SpanSet(&s, n, in.GetAnyRef(item))
 							if go_err != nil {
 								in.Error(action, go_err.Error(), "index")
-								return true
+								return bytecode.Ret{Error: true}
 							}
 						}
 						in.Save(action.Target, s)
 					case "span_literal":
 						if in.spanLiteral(action) {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 					case "rand":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, FLOAT, INT)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 1, FLOAT, INT)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						var minimal, maximal float64
 						o, t := in.EqualizeTypes(action.First(), action.Second())
@@ -4527,18 +4587,18 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "sort":
 						err := in.CheckArgN(action, 1, 2)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, LIST)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						// func start
 						fn := bytecode.Function{}
 						if len(action.Variables) > 1 {
 							err = in.CheckDtype(action, 1, FUNC)
 							if err {
-								return err
+								return bytecode.Ret{Error: true}
 							}
 							fn = *in.NamedFunc(action.Second())
 							if fn.Node != "" && len(fn.Vars) == 1 {
@@ -4552,10 +4612,10 @@ func (in *Interpreter) Run(node_name string) bool {
 									GInt.Register(&f_in)
 									f_in.Copy(in)
 									f_in.Save(string(fn.Vars[0]), in.GetAnyRef(in.NamedList(action.First()).Ids[ptr]))
-									err := f_in.Run(fn.Node)
+									ret := f_in.Run(fn.Node)
 									in.ErrSource = f_in.ErrSource
-									if err {
-										return err
+									if ret.Error {
+										return bytecode.Ret{Error: true}
 									}
 									_, ok := f_in.V.Names["_return_"]
 									if !ok {
@@ -4586,7 +4646,7 @@ func (in *Interpreter) Run(node_name string) bool {
 								combined_sorted, go_err := in.SortList(combined)
 								if go_err != nil {
 									in.Error(action, go_err.Error(), "value")
-									return true
+									return bytecode.Ret{Error: true}
 								}
 								combined_second := bytecode.List{}
 								for n := range combined_sorted.Ids {
@@ -4610,10 +4670,10 @@ func (in *Interpreter) Run(node_name string) bool {
 									action2.Variables = []bytecode.Variable{("_item_")}
 									action2.Target = "_return_"
 									action2.Source = action.Source
-									err := f_in.Run(action2.String())
+									ret := f_in.Run(action2.String())
 									in.ErrSource = f_in.ErrSource
-									if err {
-										return err
+									if ret.Error {
+										return ret
 									}
 									_, ok := f_in.V.Names["_return_"]
 									if !ok {
@@ -4644,7 +4704,7 @@ func (in *Interpreter) Run(node_name string) bool {
 								combined_sorted, go_err := in.SortList(combined)
 								if go_err != nil {
 									in.Error(action, go_err.Error(), "value")
-									return true
+									return bytecode.Ret{Error: true}
 								}
 								combined_second := bytecode.List{}
 								for n := range combined_sorted.Ids {
@@ -4669,10 +4729,10 @@ func (in *Interpreter) Run(node_name string) bool {
 									GInt.Register(&f_in)
 									f_in.Copy(in)
 									f_in.Save("item", in.GetAnyRef(in.NamedList(action.First()).Ids[ptr]))
-									err := f_in.Run(node_name_sort)
+									ret := f_in.Run(node_name_sort)
 									in.ErrSource = f_in.ErrSource
-									if err {
-										return err
+									if ret.Error {
+										return ret
 									}
 									_, ok := f_in.V.Names["_return_"]
 									if !ok {
@@ -4704,7 +4764,7 @@ func (in *Interpreter) Run(node_name string) bool {
 								combined_sorted, go_err := in.SortList(combined)
 								if go_err != nil {
 									in.Error(action, go_err.Error(), "value")
-									return true
+									return bytecode.Ret{Error: true}
 								}
 								combined_second := bytecode.List{}
 								for n := range combined_sorted.Ids {
@@ -4714,13 +4774,13 @@ func (in *Interpreter) Run(node_name string) bool {
 								in.Save(action.Target, combined_second)
 							} else {
 								in.Error(actions[focus], "Undeclared function!", "undeclared")
-								return true
+								return bytecode.Ret{Error: true}
 							}
 						} else {
 							sorted_l, sort_err := in.SortList(in.NamedList(action.First()))
 							if sort_err != nil {
 								in.Error(action, sort_err.Error(), "value")
-								return true
+								return bytecode.Ret{Error: true}
 							}
 							in.Save(action.Target, sorted_l)
 						}
@@ -4734,28 +4794,28 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "input":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						RL.SetPrompt(in.NamedStr(string(action.Variables[0])))
 						str, err_ := RL.Readline()
 						if err_ != nil {
 							in.Error(action, "keyboard interrupt!", "interrupt")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, str)
 					case "exit":
 						err := in.CheckArgN(action, 0, 1)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						if len(action.Variables) > 0 {
 							err = in.CheckDtype(action, 0, INT)
 							if err {
-								return err
+								return bytecode.Ret{Error: true}
 							}
 							CloseAllRpc()
 							os.Exit(int(in.NamedInt(action.First()).Int64()))
@@ -4765,11 +4825,11 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "system":
 						err := in.CheckArgN(actions[focus], 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(actions[focus], 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						switch in.NamedStr(string(actions[focus].Variables[0])) {
 						case "os":
@@ -4780,7 +4840,7 @@ func (in *Interpreter) Run(node_name string) bool {
 							exe, _ := os.Executable()
 							in.Save(action.Target, exe)
 						case "version":
-							in.Save(action.Target, "4.4.3")
+							in.Save(action.Target, "4.4.4")
 						case "args":
 							l := bytecode.List{}
 							for _, arg := range os.Args {
@@ -4831,11 +4891,11 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "keys":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, PAIR)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						l := bytecode.List{}
 						p := in.NamedPair(action.First())
@@ -4858,26 +4918,26 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "chdir":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						os.Chdir(in.NamedStr(string(action.Variables[0])))
 					case "glob":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						files, go_err := filepath.Glob(in.NamedStr(action.First()))
 						if go_err != nil {
 							in.Error(action, go_err.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						l := bytecode.List{}
 						for _, file := range files {
@@ -4887,28 +4947,28 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "global":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						in.Parent.NamedSave(in.NamedStr(action.First()), in.GetAny(action.Second()), in)
 					case "rget":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						if in.CheckDtype(action, 0, STR) {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						url := in.NamedStr(string(action.Variables[0]))
 						resp, err2 := http.Get(url)
 						if err2 != nil {
 							in.Error(actions[focus], err2.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 
 						body, err3 := io.ReadAll(resp.Body)
 						if err3 != nil {
 							in.Error(actions[focus], err3.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						pnew := bytecode.Pair{}
 						pnew.Ids = make(map[string]*bytecode.MinPtr)
@@ -4922,10 +4982,10 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "rpost":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						if in.CheckDtype(action, 0, STR) && in.CheckDtype(action, 1, PAIR) {
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						url := in.NamedStr(action.First())
 						pair := in.NamedPair(action.Second())
@@ -4933,18 +4993,18 @@ func (in *Interpreter) Run(node_name string) bool {
 						jsonBytes, go_err := json.Marshal(in.PairToJson(pair))
 						if go_err != nil {
 							in.Error(action, go_err.Error(), "json")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						resp, err2 := http.Post(url, "application/json", bytes.NewBuffer(jsonBytes))
 						if err2 != nil {
 							in.Error(action, err2.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 
 						body, err3 := io.ReadAll(resp.Body)
 						if err3 != nil {
 							in.Error(action, err3.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						pnew := bytecode.Pair{}
 						pnew.Ids = make(map[string]*bytecode.MinPtr)
@@ -4958,13 +5018,13 @@ func (in *Interpreter) Run(node_name string) bool {
 						resp.Body.Close()
 					case "split":
 						if err := in.CheckArgN(action, 2, 2); err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						if err := in.CheckDtype(action, 0, STR); err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						if err := in.CheckDtype(action, 1, STR); err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						arr := strings.Split(in.NamedStr(string(action.Variables[0])), in.NamedStr(string(action.Variables[1])))
 						l := bytecode.List{}
@@ -4975,13 +5035,13 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "join":
 						// join list with separator -> !join ["hello", "world"], " "
 						if err := in.CheckArgN(action, 2, 2); err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						if err := in.CheckDtype(action, 0, LIST); err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						if err := in.CheckDtype(action, 1, STR); err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						var to_join []string
 						for _, ref := range in.NamedList(string(action.Variables[0])).Ids {
@@ -4991,50 +5051,50 @@ func (in *Interpreter) Run(node_name string) bool {
 								to_join = append(to_join, vtyped)
 							default:
 								in.Error(action, "cannot join list with non-str items within", "type")
-								return true
+								return bytecode.Ret{Error: true}
 							}
 						}
 						in.Save(action.Target, strings.Join(to_join, in.NamedStr(string(action.Variables[1]))))
 					case "cti":
 						if err := in.CheckArgN(action, 1, 1); err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						if err := in.CheckDtype(action, 0, STR); err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						str := in.NamedStr(action.First())
 						if len(str) == 0 {
 							in.Error(action, "zero length string in cti", "index")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						i64 := int64([]rune(str)[0])
 						in.Save(action.Target, big.NewInt(i64))
 					case "itc":
 						if err := in.CheckArgN(action, 1, 1); err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						if err := in.CheckDtype(action, 0, INT); err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						i64 := in.NamedInt(action.First()).Int64()
 						if i64 < 0 {
 							in.Error(action, "negative integer conversion to str", "index")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, string([]rune{rune(i64)}))
 					case "stats":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						info, go_err := os.Stat(in.NamedStr(action.First()))
 						if go_err != nil {
 							in.Error(action, go_err.Error(), "sys")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 						p := bytecode.Pair{Ids: make(map[string]*bytecode.MinPtr)}
 						PairAppend(&p, in, info.Name(), "name")
@@ -5046,7 +5106,7 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "id":
 						err := in.CheckArgN(action, 1, 2)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						if len(action.Variables) == 1 {
 							interp := in
@@ -5060,7 +5120,7 @@ func (in *Interpreter) Run(node_name string) bool {
 						} else {
 							err = in.CheckDtype(action, 1, ID)
 							if err {
-								return err
+								return bytecode.Ret{Error: true}
 							}
 							interp := in
 							ptr := in.NamedId(action.Second())
@@ -5076,11 +5136,11 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "append":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, LIST, SPAN)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						switch in.V.Slots[in.V.Names[string(action.Variables[0])]].Type {
 						case LIST:
@@ -5093,7 +5153,7 @@ func (in *Interpreter) Run(node_name string) bool {
 							case INT:
 								err := in.CheckDtype(action, 1, INT)
 								if err {
-									return err
+									return bytecode.Ret{Error: true}
 								}
 								new_span := in.NewSpan(int(s.Length)+1, INT) // bytecode.Span{INT, uint64(new_start), new_length}
 								for n := s.Start; n < s.Start+s.Length; n++ {
@@ -5107,7 +5167,7 @@ func (in *Interpreter) Run(node_name string) bool {
 							case FLOAT:
 								err := in.CheckDtype(action, 1, FLOAT)
 								if err {
-									return err
+									return bytecode.Ret{Error: true}
 								}
 								new_span := in.NewSpan(int(s.Length)+1, FLOAT) // bytecode.Span{INT, uint64(new_start), new_length}
 								for n := s.Start; n < s.Start+s.Length; n++ {
@@ -5120,7 +5180,7 @@ func (in *Interpreter) Run(node_name string) bool {
 							case BYTE:
 								err := in.CheckDtype(action, 1, BYTE)
 								if err {
-									return err
+									return bytecode.Ret{Error: true}
 								}
 								new_span := in.NewSpan(int(s.Length)+1, BYTE)
 								for n := s.Start; n < s.Start+s.Length; n++ {
@@ -5135,17 +5195,17 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "has":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
-						err = in.CheckDtype(action, 0, STR, LIST, SPAN)
+						err = in.CheckDtype(action, 0, STR, LIST, SPAN, PAIR)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						switch in.V.Slots[in.V.Names[string(action.Variables[0])]].Type {
 						case STR:
 							err = in.CheckDtype(action, 1, STR)
 							if err {
-								return err
+								return bytecode.Ret{Error: true}
 							}
 							in.Save(action.Target, strings.Contains(in.NamedStr(string(action.Variables[0])), in.NamedStr(string(action.Variables[1]))))
 						case LIST:
@@ -5159,6 +5219,14 @@ func (in *Interpreter) Run(node_name string) bool {
 									in.Save(action.Target, true)
 									break
 								}
+							}
+						case PAIR:
+							p := in.NamedPair(action.First())
+							key := PairKey(in, in.GetAny(action.Second()))
+							if _, ok := p.Ids[key]; ok {
+								in.Save(action.Target, true)
+							} else {
+								in.Save(action.Target, false)
 							}
 						case SPAN:
 							in.Save(action.Target, false)
@@ -5180,17 +5248,17 @@ func (in *Interpreter) Run(node_name string) bool {
 					case "where":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						err = in.CheckDtype(action, 0, STR, LIST, SPAN)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						switch in.V.Slots[in.V.Names[string(action.Variables[0])]].Type {
 						case STR:
 							err = in.CheckDtype(action, 1, STR)
 							if err {
-								return err
+								return bytecode.Ret{Error: true}
 							}
 							in.Save(action.Target, big.NewInt(int64(strings.Index(in.NamedStr(string(action.Variables[0])), in.NamedStr(string(action.Variables[1]))))))
 						case LIST:
@@ -5228,17 +5296,17 @@ func (in *Interpreter) Run(node_name string) bool {
 						type_string := in.NamedStr(action.Second()) // TODO TYPECHECK
 						if dtypes_map[type_byte] != type_string {
 							in.Error(action, fmt.Sprintf("type mismatch: %s instead of %s", type_string, dtypes_map[type_byte]), "type")
-							return true
+							return bytecode.Ret{Error: true}
 						}
 					case "type":
 						err := in.CheckArgN(action, 1, 1)
 						if err {
-							return err
+							return bytecode.Ret{Error: true}
 						}
 						in.Save(action.Target, bytecode.TypeStr(in.Type(action.First())))
 					default:
 						in.Error(actions[focus], "Undeclared function!", "undeclared")
-						return true
+						return bytecode.Ret{Error: true}
 					}
 				} else {
 					outputs := in.LibFunc(action)
@@ -5253,7 +5321,7 @@ func (in *Interpreter) Run(node_name string) bool {
 		}
 		focus++
 	}
-	return false
+	return bytecode.Ret{}
 }
 
 func (in *Interpreter) DeepAssign(receiver any, item any, inds []any) error {
@@ -5316,26 +5384,26 @@ func (in *Interpreter) DeepAssign(receiver any, item any, inds []any) error {
 	return nil
 }
 
-func (in *Interpreter) Method(action bytecode.Action, method string) bool {
+func (in *Interpreter) Method(action bytecode.Action, method string) bytecode.Ret {
 	if err := in.CheckDtype(action, 0, PAIR); err {
-		return err
+		return bytecode.Ret{Error: true}
 	}
 	object := in.NamedPair(action.First())
 	ind := PairKey(in, method)
 	if _, ok := object.Ids[ind]; !ok {
 		in.Error(action, fmt.Sprintf("invalid pairing key: %s", strings.SplitN(ind, ":", 2)[1]), "index")
-		return true
+		return bytecode.Ret{Error: true}
 	}
 	ref, ok0 := object.Ids[ind]
 	if !ok0 {
 		in.Error(action, "no method: "+method, "method")
-		return true
+		return bytecode.Ret{Error: true}
 	}
 	fnany := in.GetAnyRef(ref)
 	var fn *bytecode.Function
 	if fn, ok0 = fnany.(*bytecode.Function); !ok0 {
 		in.Error(action, "method "+method+" must be of type func, not "+bytecode.TypeStr(in.TypeRef(ref)), "method")
-		return true
+		return bytecode.Ret{Error: true}
 	} else {
 		// user functions start
 		f_in := Interpreter{V: &Vars{
@@ -5372,7 +5440,7 @@ func (in *Interpreter) Method(action bytecode.Action, method string) bool {
 		}
 		err := f_in.Run(fn.Node)
 		in.ErrSource = f_in.ErrSource
-		if err {
+		if err.Error {
 			return err
 		}
 		_, ok := f_in.V.Names["_return_"]
@@ -5395,7 +5463,7 @@ func (in *Interpreter) Method(action bytecode.Action, method string) bool {
 		f_in.Destroy()
 		// user functions end
 	}
-	return false
+	return bytecode.Ret{}
 }
 
 func chunkBy[T any](items []T, chunkSize int) (chunks [][]T) {
@@ -5465,7 +5533,7 @@ func PoolWorkerNew(sourcesNames []string, node_name string, input_rights, output
 		}
 
 		// Run the worker's node (body)
-		if err := in2.Run(node_name); err {
+		if ret := in2.Run(node_name); ret.Error {
 			// on error: skip or log (worker-local errors don't propagate here)
 			continue
 		}
@@ -5506,8 +5574,8 @@ func PoolWorkerNewLegacy(
 			in2.Save(input_rights[m], in2.GetAnyRef(src.Ids[idx]))
 		}
 
-		err := in2.Run(node_name)
-		if err {
+		ret := in2.Run(node_name)
+		if ret.Error {
 			// TODO: proper error handling
 			continue
 		}
@@ -5532,14 +5600,17 @@ func (in *Interpreter) Nothing(name string) {
 	}
 	// Check if any ancestor interpreter has this variable (declared in outer scope)
 	// If so, don't shadow it with a local NOTH — let the ancestor's value be visible
-	interp := in.Parent
-	for interp != nil {
-		if _, ok := interp.V.Names[name]; ok && interp.V.Names[name] < len(interp.V.Slots) {
-			// fmt.Printf("DEBUG Nothing(%q): found in ancestor scope, not shadowing\n", name)
-			return
+	/*
+		interp := in.Parent
+		for interp != nil {
+			if _, ok := interp.V.Names[name]; ok && interp.V.Names[name] < len(interp.V.Slots) {
+				// fmt.Printf("DEBUG Nothing(%q): found in ancestor scope, not shadowing\n", name)
+				return
+			}
+			interp = interp.Parent
 		}
-		interp = interp.Parent
-	}
+	*/
+
 	// Variable doesn't exist anywhere — create a local NOTH slot
 	// fmt.Printf("DEBUG Nothing(%q): creating local NOTH slot\n", name)
 	in.Save(name, byte(0))
@@ -5845,6 +5916,7 @@ func (in *Interpreter) Destroy() {
 		in.RemoveName(key)
 	}
 	GInt.Del(in)
+	in.V.gcCycle = in.V.gcMax
 	in.GCE()
 	in = nil // &Interpreter{}
 }

@@ -266,6 +266,7 @@ func main() {
 	}
 	if is_server {
 		if fname := find_file_main(os.Args); fname != "" {
+			fname := bytecode.FullScriptName(fname)
 			bcode, _ := os.ReadFile(fname)
 			code := string(bcode)
 			if is_source {
@@ -288,6 +289,7 @@ func main() {
 	}
 	fname := find_file_main(os.Args)
 	if fname != "" {
+		fname := bytecode.FullScriptName(fname)
 		bcode, _ := os.ReadFile(fname)
 		code := string(bcode)
 		if is_source {
@@ -359,12 +361,12 @@ func main() {
 		gc := in.Code[last_node][len(in.Code[last_node])-1]
 		in.Code[last_node] = in.Code[last_node][:len(in.Code[last_node])-1]
 		acts := in.Code[last_node]
-		err := in.Run(last_node)
+		ret := in.Run(last_node)
 		if len(acts) == 0 {
 			continue
 		}
 		last_name := acts[len(acts)-1].Target
-		if !err && len(acts) > 0 && !bytecode.Has([]string{"print", "out", "source", "library"}, acts[len(acts)-1].Type) {
+		if !ret.Error && len(acts) > 0 && !bytecode.Has([]string{"print", "out", "source", "library"}, acts[len(acts)-1].Type) {
 			switch in.Type(acts[len(acts)-1].Target) {
 			case INT:
 				i := in.NamedInt(last_name)
