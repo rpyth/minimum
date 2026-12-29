@@ -3765,6 +3765,9 @@ func (in *Interpreter) Run(node_name string) bytecode.Ret {
 			// functions start
 			if fn.Node != "" {
 				// user functions start
+				if in.CheckArgN(action, len(fn.Vars), len(fn.Vars)) {
+					return bytecode.Ret{Error: true}
+				}
 				f_in := Interpreter{V: &Vars{
 					Names: make(map[string]int),
 				}}
@@ -4461,7 +4464,7 @@ func (in *Interpreter) Run(node_name string) bytecode.Ret {
 						if err {
 							return bytecode.Ret{Error: true}
 						}
-						go_err := os.Remove(in.NamedStr(action.First()))
+						go_err := os.RemoveAll(in.NamedStr(action.First()))
 						if go_err != nil {
 							in.Error(action, go_err.Error(), "sys")
 							return bytecode.Ret{Error: true}
@@ -5133,6 +5136,48 @@ func (in *Interpreter) Run(node_name string) bytecode.Ret {
 							// TODO: check if removal of last Slot is needed
 							// interp.SaveRef(ptr, in.GetAny(action.First()))
 						}
+					case "pop": // for now it's list only
+						err := in.CheckArgN(action, 2, 2)
+						if err {
+							return bytecode.Ret{Error: true}
+						}
+						err = in.CheckDtype(action, 0, LIST)
+						if err {
+							return bytecode.Ret{Error: true}
+						}
+						err = in.CheckDtype(action, 1, INT)
+						if err {
+							return bytecode.Ret{Error: true}
+						}
+						l := in.NamedList(action.First())
+						ind := in.NamedInt(action.Second())
+						og_ind := big.NewInt(0)
+						og_ind = og_ind.Add(ind, big.NewInt(0))
+						if ind.Cmp(big.NewInt(0)) == -1 {
+							ind = ind.Add(ind, big.NewInt(int64(len(l.Ids))))
+							if ind.Cmp(big.NewInt(0)) == -1 {
+								in.Error(action, "index too low! ("+og_ind.String()+")", "index")
+								return bytecode.Ret{Error: true}
+							}
+						}
+						nl := bytecode.List{}
+						focus := big.NewInt(0)
+						length := big.NewInt(int64(len(l.Ids)))
+						if ind.Cmp(length) != -1 {
+							in.Error(action, "index too high! ("+og_ind.String()+")", "index")
+							return bytecode.Ret{Error: true}
+						}
+						one := big.NewInt(1)
+						for focus.Cmp(length) == -1 {
+							if ind.Cmp(focus) == 0 {
+								// ...
+							} else {
+								ListAppend(&nl, in, in.GetAnyRef(l.Ids[focus.Int64()]))
+							}
+							focus = focus.Add(focus, one)
+						}
+						in.Save(action.Target, nl)
+
 					case "append":
 						err := in.CheckArgN(action, 2, 2)
 						if err {
